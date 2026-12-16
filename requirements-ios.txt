@@ -1,0 +1,5 @@
+# Minimal install for iPhone a-Shell / pure-Python environments.
+# No tgcrypto (C extension) and no aiohttp: Telethon runs in pure Python,
+# so only the MTProto methods work (1-4, 6 in the menu + probe/report).
+telethon==1.45.0
+python-dotenv>=1.0

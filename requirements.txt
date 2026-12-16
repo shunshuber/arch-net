@@ -1,0 +1,4 @@
+telethon==1.45.0
+tgcrypto==1.2.5
+aiohttp>=3.9,<4
+python-dotenv>=1.0
