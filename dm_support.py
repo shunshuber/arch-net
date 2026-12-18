@@ -1,6 +1,6 @@
 # language: Python 3.11, file: dm_support.py
 """Free DM method: send an appeal / complaint text to a Telegram peer from every
-session in the pool (default @Telegram support account). Telethon, no proxies,
+session in the pool (default @Telegram support account). Pyrogram, no proxies,
 no paid services."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 import re
 import time
 
-from telethon.errors import FloodWaitError
+from pyrogram.errors import FloodWait
 
 import report
 
@@ -32,16 +32,15 @@ async def _one(pool: report.SessionPool, name: str, index: int, peer_ref: str,
     try:
         await client.connect()
         try:
-            peer = await report._peer(client, peer_ref)
-            await client.send_message(peer, text)
+            await client.send_message(peer_ref, text)
         finally:
             try:
                 await client.disconnect()
             except Exception:
                 pass
         entry["ok"] = True
-    except FloodWaitError as exc:
-        entry["error"] = f"пауза {exc.seconds}с"
+    except FloodWait as exc:
+        entry["error"] = f"пауза {report.flood_seconds(exc)}с"
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         entry["error"] = detail[:160]

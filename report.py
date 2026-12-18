@@ -1,13 +1,11 @@
 # language: Python 3.11, file: report.py
-"""ARCH NET — Telethon reporting engine (MTProto).
+"""ARCH NET — Pyrogram (MTProto) reporting engine.
 
-Every *.session file in sessions/ is a logged-in user account in Telethon's
-SQLite format. The engine walks the pool one account at a time: resolves the
-target, then sends account.ReportPeer (or messages.Report for a single post)
-with the chosen reason. Sequential on purpose: a burst from one address range
-is the first thing Telegram's antispam picks up.
-
-Each account reports once per run. Repeat runs multiply the count.
+Every *.session file in sessions/ is a logged-in user account in Pyrogram v2
+SQLite format. The pool runs each account once per invocation, in parallel
+with a semaphore (REPORT_CONCURRENCY, default 16): resolve the target, then
+send account.ReportPeer (or messages.Report for a single post) with the
+chosen reason.
 """
 from __future__ import annotations
 
@@ -23,9 +21,10 @@ try:
     import aiohttp
 except ImportError:  # optional on iOS / a-Shell
     aiohttp = None
-from telethon import TelegramClient
-from telethon.errors import FloodWaitError
-from telethon.tl import functions, types
+
+from pyrogram import Client
+from pyrogram.errors import FloodWait
+from pyrogram.raw import functions, types
 
 import complaint
 
@@ -70,6 +69,13 @@ def reason_for(key: str):
     cls = getattr(types, _REASON_CLASSES.get(key, "InputReportReasonOther"),
                   types.InputReportReasonOther)
     return cls()
+
+
+def flood_seconds(exc: FloodWait) -> int:
+    value = getattr(exc, "seconds", None)
+    if value is None:
+        value = getattr(exc, "value", 0) or 0
+    return int(value)
 
 
 _SCHEME = re.compile(r"^(?:https?|tg)://", re.I)
@@ -129,30 +135,37 @@ class SessionPool:
     def count(self) -> int:
         return len(self.names())
 
-    def client(self, name: str) -> TelegramClient:
-        return TelegramClient(
-            str(self.directory / name),
-            self._api_id,
-            self._api_hash,
+    def client(self, name: str) -> Client:
+        return Client(
+            name,
+            api_id=self._api_id,
+            api_hash=self._api_hash,
+            workdir=str(self.directory),
+            no_updates=True,
+            sleep_threshold=0,
+            workers=1,
             device_model="Desktop",
             system_version="Windows 10",
             app_version="5.16.5 x64",
             lang_code="en",
-            connection_retries=1,
-            request_retries=1,
-            timeout=25,
-            auto_reconnect=False,
         )
 
 
-async def _peer(client: TelegramClient, ref: str):
-    """InputPeer for a username, a private -100 id or a cached dialog."""
+async def _peer(client: Client, ref: str):
+    """InputPeer for a username, a numeric id or a link."""
     try:
-        return await client.get_input_entity(ref)
+        return await client.resolve_peer(ref)
     except Exception:
         if re.fullmatch(r"-?\d+", ref):
-            return await client.get_input_entity(int(ref))
+            return await client.resolve_peer(int(ref))
         raise
+
+
+async def _one_message(client: Client, chat_ref: str, msg_id: int):
+    msg = await client.get_messages(chat_ref, message_ids=msg_id)
+    if isinstance(msg, list):
+        msg = msg[0] if msg else None
+    return msg
 
 
 def _preview_label(value) -> str:
@@ -198,30 +211,31 @@ async def preview_target(pool: SessionPool, kind: str, target: str) -> dict:
                     preview["status"] = "missing"
                     return preview
                 chat_ref, msg_id = reference
-                msg = await client.get_messages(await _peer(client, chat_ref),
-                                                ids=msg_id)
+                msg = await _one_message(client, chat_ref, msg_id)
                 if msg is None:
                     preview["status"] = "missing"
                     return preview
-                chat = await client.get_entity(await _peer(client, chat_ref))
+                chat = await client.get_chat(chat_ref)
                 preview["title"] = _preview_label(chat) if chat else chat_ref
-                sender = getattr(msg, "sender", None)
+                sender = getattr(msg, "from_user", None) or getattr(msg, "sender_chat", None)
                 preview["owner"] = _preview_label(sender) if sender else "—"
-                preview["content"] = (getattr(msg, "text", None)
-                                      or getattr(msg, "message", None) or "")[:4000]
+                preview["content"] = (msg.text or msg.caption or "")[:4000]
                 preview["created_at"] = getattr(msg, "date", None)
                 preview["views"] = getattr(msg, "views", None)
                 preview["forwards"] = getattr(msg, "forwards", None)
                 preview["entity_id"] = getattr(chat, "id", None) if chat else None
             else:
-                entity = await client.get_entity(normalise(target))
-                preview["title"] = _preview_label(entity)
-                preview["owner"] = _preview_label(entity)
-                preview["created_at"] = getattr(entity, "date", None)
-                preview["is_bot"] = bool(getattr(entity, "bot", False))
-                preview["entity_id"] = getattr(entity, "id", None)
+                chat = await client.get_chat(normalise(target))
+                preview["title"] = _preview_label(chat)
+                preview["owner"] = _preview_label(chat)
+                preview["created_at"] = getattr(chat, "date", None)
+                preview["is_bot"] = bool(getattr(chat, "is_bot", False))
+                preview["entity_id"] = getattr(chat, "id", None)
         finally:
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
         preview["status"] = "ok"
     except Exception as exc:
         log.info("target preview failed for %r: %s", target, type(exc).__name__)
@@ -279,11 +293,11 @@ def _pick_option(result, reason_key: str) -> bytes | None:
     return chosen
 
 
-async def _report_message(client: TelegramClient, peer, msg_id: int,
+async def _report_message(client: Client, peer, msg_id: int,
                           reason_key: str, note: str) -> None:
     """Walk the server's reason menu until it accepts the report."""
     async def call(option: bytes, message: str):
-        return await client(functions.messages.ReportRequest(
+        return await client.invoke(functions.messages.Report(
             peer=peer, id=[msg_id], option=option, message=message))
 
     result = await call(b"", "")
@@ -319,16 +333,18 @@ async def _fetch_message_text(pool: SessionPool, target: str) -> str:
         try:
             await client.connect()
             try:
-                msg = await client.get_messages(await _peer(client, chat_ref),
-                                                ids=message_id)
+                msg = await _one_message(client, chat_ref, message_id)
             finally:
-                await client.disconnect()
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
         except Exception as exc:
             log.warning("message fetch via %s failed: %s", name, exc)
             continue
         if not msg:
             continue
-        text = (getattr(msg, "text", None) or getattr(msg, "message", None) or "").strip()
+        text = (getattr(msg, "text", None) or getattr(msg, "caption", None) or "").strip()
         parts = [text] if text else []
         media = getattr(msg, "media", None)
         if media and not text:
@@ -407,7 +423,7 @@ async def _report_one(pool: SessionPool, name: str, index: int, target: str,
                 await _report_message(client, peer, msg_id, reason_key, session_note)
             else:
                 peer = await _peer(client, peer_ref)
-                await client(functions.account.ReportPeerRequest(
+                await client.invoke(functions.account.ReportPeer(
                     peer=peer, reason=reason, message=session_note))
         finally:
             try:
@@ -415,9 +431,10 @@ async def _report_one(pool: SessionPool, name: str, index: int, target: str,
             except Exception:
                 pass
         entry["ok"] = True
-    except FloodWaitError as exc:
-        entry["error"] = f"пауза {exc.seconds}с"
-        entry["raw_error"] = f"пауза {exc.seconds}с"
+    except FloodWait as exc:
+        wait = flood_seconds(exc)
+        entry["error"] = f"пауза {wait}с"
+        entry["raw_error"] = f"пауза {wait}с"
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         entry["error"] = detail[:160]
@@ -428,7 +445,7 @@ async def _report_one(pool: SessionPool, name: str, index: int, target: str,
 
 async def run(pool: SessionPool, target: str, kind: str, reason_key: str,
               note: str = "", on_step=None, concurrency: int | None = None) -> dict:
-    """Send one report from every account in the pool (Telethon), in parallel."""
+    """Send one report from every account in the pool (Pyrogram), in parallel."""
     names = pool.names()
     result = {"total": len(names), "ok": 0, "failed": 0, "errors": [], "entries": []}
     if not names:

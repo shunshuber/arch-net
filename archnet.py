@@ -190,11 +190,14 @@ async def _probe_one(pool_: report.SessionPool, name: str) -> tuple[bool, str]:
     try:
         await client.connect()
         try:
-            if not await client.is_user_authorized():
-                return False, "не авторизована"
             me = await client.get_me()
         finally:
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        if me is None:
+            return False, "не авторизована"
         uname = f"@{me.username}" if me.username else "—"
         label = " ".join(x for x in (me.first_name, me.last_name) if x) or "—"
         return True, f"id={me.id} {uname} {label}"
@@ -410,10 +413,10 @@ async def run_spambot_cli(text: str) -> int:
 # ---------------------------------------------------------------- add
 
 async def add_session(name: str) -> int:
-    from telethon import TelegramClient
+    from pyrogram import Client
     settings.sessions_dir.mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(str(settings.sessions_dir / name),
-                            settings.api_id, settings.api_hash)
+    client = Client(name, api_id=settings.api_id, api_hash=settings.api_hash,
+                    workdir=str(settings.sessions_dir))
     await client.start()
     me = await client.get_me()
     await client.disconnect()
@@ -423,7 +426,7 @@ async def add_session(name: str) -> int:
 
 
 def convert_session(src: str, name: str = "") -> int:
-    """Pyrogram/Kurigram .session -> Telethon .session in sessions/."""
+    """Telethon / старый Pyrogram .session -> Pyrogram v2 .session в sessions/."""
     import convert
     path = Path(src)
     if not path.is_file():
@@ -559,7 +562,7 @@ def open_support() -> int:
 
 
 def interactive_convert() -> int:
-    src = ask("Путь к pyrogram .session файлу: ").strip('"')
+    src = ask("Путь к Telethon/старому .session файлу: ").strip('"')
     if not src:
         return 0
     name = ask("Имя в пуле (Enter — из файла): ")
@@ -640,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--text", default="")
     ad = sub.add_parser("add", help="добавить сессию")
     ad.add_argument("name", nargs="?", default="acc1")
-    cv = sub.add_parser("convert", help="pyrogram .session -> Telethon .session")
+    cv = sub.add_parser("convert", help="Telethon/старая .session -> Pyrogram v2 .session")
     cv.add_argument("src")
     cv.add_argument("name", nargs="?", default="")
     sub.add_parser("list", help="показать файлы сессий")

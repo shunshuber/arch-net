@@ -1,7 +1,7 @@
 # ARCH NET
 
 Терминальный пул Telegram-сессий: открывается в консоли, показывает ASCII-баннер
-и меню. Без бота и без сервера — всё через Telethon и `.session` файлы в `sessions/`.
+и меню. Без бота и без сервера — всё через Pyrogram (Kurigram) и `.session` файлы в `sessions/`.
 
 ## Запуск
 
@@ -47,7 +47,7 @@ python archnet.py mail https://t.me/example --reason spam
 python archnet.py dm @Telegram --text "appeal text"
 python archnet.py spambot --text "Please unblock my account."
 python archnet.py add acc2
-python archnet.py convert C:\path\acc_pyrogram.session acc2
+python archnet.py convert C:\path\acc_old.session acc2
 python archnet.py list
 ```
 
@@ -55,7 +55,7 @@ python archnet.py list
 
 - `archnet.py` — меню, CLI, баннер
 - `banner.txt` — ASCII-арт (x → блоки, вертикальный градиент)
-- `report.py` — движок MTProto-репортов на Telethon (`account.ReportPeer` / `messages.Report`), параллельно по сессиям пула
+- `report.py` — движок MTProto-репортов на Pyrogram/Kurigram (`account.ReportPeer` / `messages.Report`), параллельно по сессиям пула
 - `web_report.py` — веб-форма поддержки через пул прокси
 - `proxies.py` — скрапер и валидатор прокси для веб-репорта
 - `au_report.py` — жалобы в eSafety (AU Report, 4 потока)
@@ -63,9 +63,9 @@ python archnet.py list
 - `dm_support.py` — DM-рассылка апелляций через сессии
 - `spambot_appeal.py` — апелляция разблокировки в @SpamBot
 - `complaint.py` — генерация текстов жалоб через Groq (для `--auto-note`)
-- `convert.py` — конвертер pyrogram/kurigram-сессий в формат Telethon
+- `convert.py` — конвертер старых Telethon/Pyrogram v1 сессий в формат Pyrogram v2
 - `config.py` — настройки из `.env`
-- `sessions/` — рабочие сессии аккаунтов (`имя.session`, формат Telethon)
+- `sessions/` — рабочие сессии аккаунтов (`имя.session`, формат Pyrogram v2 SQLite)
 - `sessions_check.txt` — результат последней проверки пула
 
 ## Настройки (`.env`)
@@ -78,10 +78,16 @@ python archnet.py list
 | `DATA_DIR` | корень данных | папка инструмента |
 | `GROQ_API_KEY` | авто-генерация жалоб | пусто |
 
-Чтобы работать с существующим пулом из arch-v3, пропиши в `.env`:
+Если пул сессий из arch-v3 в старом формате (Telethon / Pyrogram v1), сначала прогони конвертацию:
 
 ```
-SESSIONS_DIR=C:\Users\anonymous\Desktop\arch-v3\sessions
+python archnet.py convert C:\Users\anonymous\Desktop\arch-v3\sessions\acc1.session acc1
+```
+
+и пропиши в `.env`:
+
+```
+SESSIONS_DIR=C:\Users\anonymous\Desktop\arch-net\sessions
 ```
 
 ## iPhone (a-Shell)
@@ -89,11 +95,13 @@ SESSIONS_DIR=C:\Users\anonymous\Desktop\arch-v3\sessions
 Работает в [a-Shell](https://apps.apple.com/app/a-shell/id1473805438) на чистом Python без C-расширений: `tgcrypto` и `aiohttp` не нужны. Доступны пункты 1 (Снести), 4 (Email), 5 (DM), 6 (SpamBot), 7 (Поддержка) и CLI `probe` / `report` / `mail` / `dm` / `spambot` / `add` / `convert` / `list`. Web (пункт 2) и AU Report (пункт 3) требуют `aiohttp` — на iOS он обычно не собирается, команда просто выведет подсказку.
 
 1. Установи a-Shell из App Store.
-2. Склонируй репозиторий и поставь минимальные зависимости:
+2. Скачай репозиторий архивом (в a-Shell нет `git`) и поставь минимальные зависимости:
 
 ```
 cd ~/Documents
-git clone https://github.com/shunshuber/arch-net
+curl -L https://github.com/shunshuber/arch-net/archive/refs/heads/main.tar.gz -o arch-net.tar.gz
+tar -xzf arch-net.tar.gz
+mv arch-net-main arch-net
 cd arch-net
 pip install -r requirements-ios.txt
 ```

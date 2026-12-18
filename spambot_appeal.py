@@ -1,6 +1,6 @@
 # language: Python 3.11, file: spambot_appeal.py
 """Free SpamBot appeal: open @SpamBot from every session and send the unblock
-appeal text. MTProto/Telethon only, no captcha solvers or paid tokens.
+appeal text. Pyrogram/MTProto only, no captcha solvers or paid tokens.
 
 If Telegram asks for a captcha, the session is reported as "требуется капча"
 instead of pretending the appeal went through."""
@@ -11,7 +11,7 @@ import logging
 import os
 import time
 
-from telethon.errors import FloodWaitError
+from pyrogram.errors import FloodWait
 
 import report
 
@@ -43,7 +43,7 @@ def _last_text(messages) -> str:
     if not messages:
         return ""
     msg = messages[-1] if isinstance(messages, (list, tuple)) else messages
-    return (getattr(msg, "message", None) or getattr(msg, "text", None) or "").strip()
+    return (getattr(msg, "text", None) or getattr(msg, "caption", None) or "").strip()
 
 
 async def _one(pool: report.SessionPool, name: str, text: str) -> dict:
@@ -57,7 +57,6 @@ async def _one(pool: report.SessionPool, name: str, text: str) -> dict:
             reply = _last_text(await client.get_messages("SpamBot", limit=1))
             low = reply.lower()
             if any(m in low for m in NO_LIMITS_MARKERS):
-                entry["ok"] = False
                 entry["error"] = "аккаунт не в блокировке"
                 entry["detail"] = reply[:160]
                 return entry
@@ -86,8 +85,8 @@ async def _one(pool: report.SessionPool, name: str, text: str) -> dict:
                 await client.disconnect()
             except Exception:
                 pass
-    except FloodWaitError as exc:
-        entry["error"] = f"пауза {exc.seconds}с"
+    except FloodWait as exc:
+        entry["error"] = f"пауза {report.flood_seconds(exc)}с"
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         entry["error"] = detail[:160]
